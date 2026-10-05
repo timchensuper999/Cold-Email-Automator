@@ -5,6 +5,7 @@ Keep this running: python scheduler.py
 
 import json
 import os
+import time
 from dotenv import load_dotenv
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -68,17 +69,28 @@ if __name__ == "__main__":
         main_trigger = IntervalTrigger(hours=interval_hours, timezone=tz)
         print(f"Main pipeline: every {interval_hours} hours")
 
-    scheduler.add_job(main_job, main_trigger, id="main_pipeline")
+    # misfire_grace_time defaults to 1 second in APScheduler — any jitter (a busy
+    # process, a long-running previous job, brief system delay) beyond that causes
+    # the run to be silently skipped rather than run late. Give both jobs a generous
+    # grace window so a late fire still executes instead of vanishing until the next slot.
+    scheduler.add_job(main_job, main_trigger, id="main_pipeline", misfire_grace_time=3600)
 
     # Bounce + reply check every 6 hours
     scheduler.add_job(
         check_job,
         IntervalTrigger(hours=6, timezone=tz),
-        id="check_job"
+        id="check_job",
+        misfire_grace_time=3600,
     )
 
     print("Running first full cycle now...")
     main_job()
+
+    # Bounce notifications aren't instant — give Gmail a moment to generate/deliver
+    # them before checking, so the very first check doesn't race the sends it's
+    # meant to catch (later periodic checks don't need this, they scan the whole
+    # inbox regardless of timing).
+    time.sleep(5)
 
     print("Running initial bounce/reply check...")
     check_job()
