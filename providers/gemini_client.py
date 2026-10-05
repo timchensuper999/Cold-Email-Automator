@@ -87,7 +87,10 @@ RESEARCH_SYSTEM = """You are a B2B sales researcher. Find real people matching a
 discover their contact emails, and gather personalization hooks (recent news, product launches,
 blog posts) that make cold emails feel relevant.
 
-Search thoroughly. Guess email formats from any public emails found on the domain.
+Search thoroughly. Only return an email address if either (a) you saw that exact address written on a
+public page, or (b) you saw at least one real published address at the same domain that establishes the
+naming pattern and the person's full name is confirmed. Never guess a pattern for a domain where you saw
+no real address. Put the page where you saw the evidence in source_url.
 If you cannot find an email with reasonable confidence, omit that contact."""
 
 DRAFT_SYSTEM = """You are an expert cold email copywriter helping a candidate land jobs and internships.
@@ -102,7 +105,15 @@ the most relevant angle. Rules:
 - Sound like a curious, capable person reaching out — not a cover letter
 - Plain text only — this is sent as a plain-text email, not rendered markdown. Never use
   markdown link syntax like [text](url), bold/italic markers, or bullet characters. Write
-  URLs and the signature exactly as given, verbatim, with no reformatting."""
+  URLs and the signature exactly as given, verbatim, with no reformatting.
+- Make exactly ONE ask. Never combine a call, an internship, and a referral in one email. If the goal lists
+  several things, use only the first. Phrase it as a single concrete question the recipient could answer in
+  two lines, tied to their actual work.
+- Use ONLY facts stated in the CANDIDATE FULL PROFILE. Never add technologies, scale, results or methods that
+  are not written there (no 'distributed processing', 'sandboxing', 'backend integration' unless the profile
+  says so). If the recipient's field barely overlaps the profile, say less, not more.
+- Banned phrases: 'synergies', 'explore how my background', 'would complement', 'innovative', 'passionate'.
+- Do not pretend the recipient's stack or team does something you were not told; use only the hook given."""
 
 
 def _load_profile() -> str:
