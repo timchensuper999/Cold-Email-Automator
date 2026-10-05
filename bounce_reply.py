@@ -77,6 +77,32 @@ def check_bounces():
             print(f"[bounce] Error processing message: {e}")
 
 
+_SYSTEM_SENDERS = ("mailer-daemon", "postmaster", "mail delivery", "mailer daemon")
+
+
+def classify_message(headers: dict, my_email: str) -> str:
+    """Classify a message in one of our sent threads. Returns one of:
+       'self'   - sent by us
+       'bounce' - delivery failure notice (mailer-daemon/postmaster/X-Failed-Recipients)
+       'auto'   - auto-reply / out-of-office / no-reply robot
+       'human'  - an actual reply
+    """
+    from_addr = headers.get("From", "").lower()
+    if my_email and my_email in from_addr:
+        return "self"
+    subject = headers.get("Subject", "").lower()
+    if (any(s in from_addr for s in _SYSTEM_SENDERS)
+            or headers.get("X-Failed-Recipients")
+            or subject.startswith(("delivery status notification", "undeliverable", "mail delivery failed"))):
+        return "bounce"
+    auto = headers.get("Auto-Submitted", "").lower()
+    if ((auto and auto != "no")
+            or "no-reply" in from_addr or "noreply" in from_addr or "donotreply" in from_addr
+            or subject.startswith(("automatic reply", "auto-reply", "autoreply", "out of office"))):
+        return "auto"
+    return "human"
+
+
 def check_replies():
     """For each sent thread, check if a reply exists that isn't from us."""
     service = _get_service()
@@ -100,7 +126,7 @@ def check_replies():
         try:
             thread = service.users().threads().get(
                 userId="me", id=thread_id, format="metadata",
-                metadataHeaders=["From"]
+                metadataHeaders=["From", "Subject", "Auto-Submitted", "X-Failed-Recipients"]
             ).execute()
 
             messages = thread.get("messages", [])
@@ -110,11 +136,17 @@ def check_replies():
 
             for msg in messages[1:]:
                 headers = {h["name"]: h["value"] for h in msg.get("payload", {}).get("headers", [])}
-                from_addr = headers.get("From", "").lower()
-                if my_email not in from_addr:
+                kind = classify_message(headers, my_email)
+                if kind == "human":
                     db.mark_replied(email_id)
-                    print(f"[reply] Reply detected from {contact_email}")
+                    print(f"[reply] Human reply detected from {contact_email}")
                     break
+                if kind == "bounce":
+                    db.mark_bounced(email_id)
+                    print(f"[reply] Delivery failure for {contact_email} (counted as bounce, not reply)")
+                    break
+                if kind == "auto":
+                    print(f"[reply] Ignoring auto-reply in thread for {contact_email}")
 
         except Exception as e:
             print(f"[reply] Error checking thread {thread_id}: {e}")

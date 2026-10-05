@@ -10,3 +10,4 @@ __pycache__/
 personal_profile/
 logs/
 .venv/
+_bak_before_claude_edits/
