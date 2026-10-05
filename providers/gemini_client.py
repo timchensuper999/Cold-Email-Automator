@@ -1,4 +1,6 @@
 import os
+import re
+import time
 from google import genai
 from google.genai import types
 import instructor
@@ -8,8 +10,20 @@ _raw_client = None    # billed key — only the grounded search call needs this
 _light_client = None  # free-tier key — structured extraction + drafting, no grounding involved
 _light_instructor_client = None
 
-RESEARCH_MODEL = "gemini-3.6-flash"
-DRAFT_MODEL = "gemini-3.6-flash"
+RESEARCH_MODEL = "gemini-3.6-flash"  # paid key — grounded search only; its 1/day cap isn't model-specific
+# The free draft key's generate_content quota is tracked per (project, model) and is
+# separate for each model name — gemini-3.6-flash's free-tier bucket is only 20/day and
+# gets shared by every non-grounded call on that key. Use a different model here so
+# extraction/drafting isn't fighting the same exhausted bucket as whatever else used 3.6.
+LIGHT_MODEL = "gemini-3.5-flash"
+
+# With no retry_options configured, google-genai defaults to ZERO retries (a single
+# attempt, then raise) — unlike the OpenAI client, which we give max_retries=6. That
+# left every transient 429/500/503 from Gemini fatal on the first try. Give it real
+# retry resilience with backoff, matching the OpenAI client's intent.
+_RETRY_HTTP_OPTIONS = types.HttpOptions(
+    retry_options=types.HttpRetryOptions(attempts=5, initial_delay=1.0, max_delay=30.0)
+)
 
 
 def _search_api_key() -> str:
@@ -24,14 +38,14 @@ def _light_api_key() -> str:
 def _get_raw_client():
     global _raw_client
     if not _raw_client:
-        _raw_client = genai.Client(api_key=_search_api_key())
+        _raw_client = genai.Client(api_key=_search_api_key(), http_options=_RETRY_HTTP_OPTIONS)
     return _raw_client
 
 
 def _get_light_client():
     global _light_client
     if not _light_client:
-        _light_client = genai.Client(api_key=_light_api_key())
+        _light_client = genai.Client(api_key=_light_api_key(), http_options=_RETRY_HTTP_OPTIONS)
     return _light_client
 
 
@@ -40,6 +54,33 @@ def _get_instructor_client():
     if not _light_instructor_client:
         _light_instructor_client = instructor.from_genai(_get_light_client(), mode=instructor.Mode.GENAI_TOOLS)
     return _light_instructor_client
+
+
+_RETRY_DELAY_RE = re.compile(r"'retryDelay':\s*'(\d+(?:\.\d+)?)s'")
+
+
+def _with_retries(fn, attempts: int = 5, initial_delay: float = 2.0):
+    """instructor's own retry logic only retries structured-output validation/parsing
+    errors — it never retries a raw API error like a 429/503, regardless of the
+    underlying client's http_options. Wrap instructor calls with a real retry loop so
+    a transient Gemini error doesn't fail the whole bucket on the first hiccup.
+
+    On 429s, Gemini's own error payload names an exact retryDelay (a smoothed rate
+    limiter, not a hard daily cutoff — it can ask for 40-60s after only a handful of
+    calls). Honor that exact wait instead of a blind exponential schedule, which is
+    usually too short to actually clear the throttle."""
+    delay = initial_delay
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn()
+        except Exception as e:
+            if attempt == attempts:
+                raise
+            match = _RETRY_DELAY_RE.search(str(e))
+            wait = float(match.group(1)) + 1 if match else delay
+            print(f"[gemini] Call failed (attempt {attempt}/{attempts}): {e}. Retrying in {wait:.0f}s...")
+            time.sleep(wait)
+            delay *= 2
 
 
 RESEARCH_SYSTEM = """You are a B2B sales researcher. Find real people matching a target profile,
@@ -101,13 +142,14 @@ find a recent personalization hook (last 3 months ideally).
     findings = search_result.text
 
     client = _get_instructor_client()
-    return client.chat.completions.create(
-        model=RESEARCH_MODEL,
+    result = _with_retries(lambda: client.chat.completions.create(
+        model=LIGHT_MODEL,
         messages=[
             {"role": "user", "content": f"Extract structured contact records from the research findings below.\n\n{findings}"},
         ],
         response_model=ContactList,
-    ).contacts
+    ))
+    return result.contacts
 
 
 def draft(contact: Contact, config: dict) -> EmailDraft:
@@ -135,8 +177,8 @@ RECIPIENT:
 Return subject, body (greeting through sign-off), and appeal_angle (which part of the profile you led with and why).
 """
     client = _get_instructor_client()
-    return client.chat.completions.create(
-        model=DRAFT_MODEL,
+    return _with_retries(lambda: client.chat.completions.create(
+        model=LIGHT_MODEL,
         messages=[{"role": "user", "content": prompt}],
         response_model=EmailDraft,
-    )
+    ))
