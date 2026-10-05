@@ -46,7 +46,7 @@ def _bucket_config(config: dict, bucket: dict) -> dict:
 def run_research_and_draft(config: dict, count: int = 10):
     """Research new contacts across all targeting buckets, splitting the quota between them,
     then verify emails, draft emails, and store in DB."""
-    buckets = config["targeting_buckets"]
+    buckets = [b for b in config["targeting_buckets"] if b.get("enabled", True)]
     counts = _split_count(count, len(buckets))
 
     total_drafted = 0
@@ -63,7 +63,7 @@ def run_research_and_draft(config: dict, count: int = 10):
         except Exception as e:
             print(f"[pipeline] Bucket '{bucket['label']}' failed, skipping: {e}")
 
-    print(f"[pipeline] Done. {total_drafted} drafts created across {len(buckets)} bucket(s).")
+    print(f"[pipeline] Done. {total_drafted} drafts created across {len(buckets)} active bucket(s).")
     return total_drafted
 
 
@@ -106,7 +106,10 @@ def _research_and_draft_bucket(config: dict, count: int) -> int:
                 status = cached
             else:
                 status = verify.verify_email(email)
-                db.save_verification(email, status)
+                # 'unknown' = quota exhausted / API error. Don't cache it, or this address
+                # would be skipped forever instead of re-checked on a later run.
+                if status != "unknown":
+                    db.save_verification(email, status)
 
             if not verify.is_sendable(status):
                 print(f"[pipeline] Skipping {email} — verification: {status}")
@@ -116,7 +119,11 @@ def _research_and_draft_bucket(config: dict, count: int) -> int:
 
         # Draft email
         print(f"[pipeline] Drafting email for {name} at {company}...")
-        subject, body, appeal_angle = drafter.draft_email(contact, config)
+        try:
+            subject, body, appeal_angle = drafter.draft_email(contact, config)
+        except Exception as e:
+            print(f"[pipeline] Skipping {email} — drafting failed: {e}")
+            continue
 
         # Store contact
         contact_id = db.upsert_contact(
