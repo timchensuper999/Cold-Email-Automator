@@ -186,3 +186,7 @@ cold_email.db       ← all contacts and email history
 ## Legal
 
 Cold email is subject to CAN-SPAM (US) and GDPR (EU). Ensure your emails include a clear way for recipients to opt out, and honor all removal requests promptly.
+
+---
+
+Built by [Yen-Ting (Tim) Chen](https://tim-chen-yen-ting.github.io/) · [Portfolio](https://tim-chen-yen-ting.github.io/)
